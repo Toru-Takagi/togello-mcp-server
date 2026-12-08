@@ -1,0 +1,153 @@
+name: Publish MCP to npm
+run-name: Publish MCP ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable package version on main
+        required: true
+        type: string
+      commit:
+        description: Full commit SHA of main
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  VERSION: ${{ inputs.version }}
+  COMMIT: ${{ inputs.commit }}
+
+jobs:
+  verify:
+    if: github.repository == 'Toru-Takagi/togello-mcp-server' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - name: Validate requested revision
+        run: |
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ || "$COMMIT" != "$GITHUB_SHA" ]]; then
+            echo "::error::Enter a stable version and the full SHA of main at dispatch."
+            exit 1
+          fi
+      - name: Checkout the dispatch revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate source manifests
+        run: |
+          jq -e --arg version "$VERSION" '
+            .name == "togello-mcp-server" and .version == $version and
+            .repository.url == "git+https://github.com/Toru-Takagi/togello-mcp-server.git"
+          ' package.json >/dev/null
+          jq -e --arg version "$VERSION" '
+            .name == "togello-mcp-server" and .version == $version and
+            .packages[""].name == "togello-mcp-server" and .packages[""].version == $version
+          ' package-lock.json >/dev/null
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit
+      - run: npm test
+      - name: Pack and verify release artifact
+        id: pack
+        run: |
+          git diff --exit-code HEAD -- build README.md package.json package-lock.json
+          mkdir "$RUNNER_TEMP/npm-release"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/npm-release"
+          tarball="$RUNNER_TEMP/npm-release/togello-mcp-server-$VERSION.tgz"
+          git ls-files -- README.md package.json build | sed 's|^|package/|' | LC_ALL=C sort > "$RUNNER_TEMP/expected-package-files"
+          tar -tzf "$tarball" | LC_ALL=C sort | diff -u "$RUNNER_TEMP/expected-package-files" -
+          tar -xOf "$tarball" package/package.json | cmp package.json -
+          checksum=$(sha256sum "$tarball")
+          printf 'sha256=%s\n' "${checksum%% *}" >> "$GITHUB_OUTPUT"
+      - name: Upload the verified tarball
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: npm-package-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/npm-release/togello-mcp-server-${{ inputs.version }}.tgz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: npm-publish
+    permissions:
+      id-token: write
+    steps:
+      - name: Check publishing is enabled
+        env:
+          ENABLED: ${{ vars.MCP_NPM_PUBLISH_ENABLED }}
+        run: |
+          if [[ "$ENABLED" != true ]]; then
+            echo "::error::Configure npm Trusted Publishing and enable the npm-publish environment."
+            exit 1
+          fi
+      - name: Download the verified tarball
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact-id }}
+          path: ${{ runner.temp }}/npm-release
+      - name: Set up Node.js for npm Trusted Publishing
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
+      - name: Verify eligibility and publish
+        env:
+          EXPECTED_SHA256: ${{ needs.verify.outputs.sha256 }}
+        run: |
+          tarball="$RUNNER_TEMP/npm-release/togello-mcp-server-$VERSION.tgz"
+          [[ "$EXPECTED_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$tarball" | sha256sum --check --status
+
+          registry=https://registry.npmjs.org
+          metadata=$(curl --fail --silent --show-error --max-time 20 \
+            -H 'Accept: application/vnd.npm.install-v1+json' -H 'Cache-Control: no-cache' \
+            "$registry/togello-mcp-server")
+          if ! jq -e --arg version "$VERSION" '
+              .name == "togello-mcp-server" and
+              (.versions | type == "object" and (has($version) | not))
+            ' <<< "$metadata" >/dev/null; then
+            echo "::error::The version already exists or npm returned unexpected metadata."
+            exit 1
+          fi
+          latest=$(jq -er '."dist-tags".latest | strings' <<< "$metadata")
+          if [[ ! "$latest" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ || "$latest" == "$VERSION" ||
+            "$(printf '%s\n' "$latest" "$VERSION" | LC_ALL=C sort -V | tail -1)" != "$VERSION" ]]; then
+            echo "::error::The requested version must be newer than npm latest."
+            exit 1
+          fi
+
+          main_sha=$(curl --fail --silent --show-error --max-time 20 \
+            -H 'Accept: application/vnd.github+json' -H 'Cache-Control: no-cache' \
+            https://api.github.com/repos/Toru-Takagi/togello-mcp-server/git/ref/heads/main | jq -er '.object.sha')
+          if [[ "$main_sha" != "$COMMIT" ]]; then
+            echo "::error::Main changed since dispatch. Review its new revision before starting another run."
+            exit 1
+          fi
+
+          npm publish "$tarball" --ignore-scripts --access public --tag latest --registry "$registry"
+          printf 'Published [togello-mcp-server@%s](https://www.npmjs.com/package/togello-mcp-server/v/%s) from `%s`.\n' \
+            "$VERSION" "$VERSION" "$COMMIT" >> "$GITHUB_STEP_SUMMARY"
