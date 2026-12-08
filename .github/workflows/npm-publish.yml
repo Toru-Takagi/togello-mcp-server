@@ -53,7 +53,8 @@ jobs:
         run: |
           jq -e --arg version "$VERSION" '
             .name == "togello-mcp-server" and .version == $version and
-            .repository.url == "git+https://github.com/Toru-Takagi/togello-mcp-server.git"
+            .repository.url == "git+https://github.com/Toru-Takagi/togello-mcp-server.git" and
+            (has("gitHead") | not)
           ' package.json >/dev/null
           jq -e --arg version "$VERSION" '
             .name == "togello-mcp-server" and .version == $version and
@@ -70,12 +71,17 @@ jobs:
         id: pack
         run: |
           git diff --exit-code HEAD -- build README.md package.json package-lock.json
+          stage=$(mktemp -d "$RUNNER_TEMP/npm-stage.XXXXXX")
+          git archive HEAD -- README.md package.json build | tar -x -C "$stage"
+          jq --arg commit "$COMMIT" '.gitHead = $commit' package.json > "$stage/package.json"
           mkdir "$RUNNER_TEMP/npm-release"
-          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/npm-release"
+          npm pack "$stage" --ignore-scripts --pack-destination "$RUNNER_TEMP/npm-release"
           tarball="$RUNNER_TEMP/npm-release/togello-mcp-server-$VERSION.tgz"
           git ls-files -- README.md package.json build | sed 's|^|package/|' | LC_ALL=C sort > "$RUNNER_TEMP/expected-package-files"
           tar -tzf "$tarball" | LC_ALL=C sort | diff -u "$RUNNER_TEMP/expected-package-files" -
-          tar -xOf "$tarball" package/package.json | cmp package.json -
+          tar -xOf "$tarball" package/package.json | jq -e --arg commit "$COMMIT" --slurpfile source package.json '
+            .gitHead == $commit and del(.gitHead) == $source[0]
+          ' >/dev/null
           checksum=$(sha256sum "$tarball")
           printf 'sha256=%s\n' "${checksum%% *}" >> "$GITHUB_OUTPUT"
       - name: Upload the verified tarball
