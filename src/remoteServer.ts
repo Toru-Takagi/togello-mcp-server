@@ -13,6 +13,8 @@ import {
 } from '@modelcontextprotocol/server'
 import { SSEServerTransport } from '@modelcontextprotocol/server-legacy/sse'
 import { parseBearerToken } from './bearerToken.js'
+import { gathersCreateScope } from './handlers/tool/createSchedulingPollHandler.js'
+import { gathersReadScope } from './handlers/tool/getActiveGathersHandler.js'
 import { type UpstreamTokenResolver, createMcpServer } from './mcpServer.js'
 
 export type RemoteAuthMode = 'passthrough' | 'env'
@@ -80,7 +82,8 @@ const supportedScopes = [
   'activity:read',
   'activity:write',
   'calendar:read',
-  'gathers:read',
+  gathersReadScope,
+  gathersCreateScope,
 ]
 
 export async function startRemoteServer(

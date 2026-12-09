@@ -1,6 +1,6 @@
 # Togello MCP Server
 
-Togello MCP Server exposes Togello tasks, categories, calendar memos, Google Calendar events, activity items, and activity logs through the Model Context Protocol.
+Togello MCP Server exposes Togello tasks, categories, calendar memos, Google Calendar events, activity items, activity logs, and scheduling polls through the Model Context Protocol.
 
 https://togello.com/sign
 
@@ -67,7 +67,9 @@ The configured OAuth issuer must be an origin URL without a path component.
 
 Clients that use `list-active-scheduling-polls` must explicitly include `gathers:read` in the OAuth authorization request alongside the scopes they already need. For an existing connection without `gathers:read`, start a new authorization from the client's reconnect or reauthorize flow and approve the scope on the Togello consent screen. Existing grants keep their original scopes on refresh. Continue requesting `offline_access` when the client needs a refresh token. For stdio or `env` mode, provide the resulting OAuth access token as `TOGELLO_API_TOKEN` to use this tool.
 
-The tool advertises `gathers:read` in its OAuth security metadata. In remote passthrough mode, a scope denial from the Togello API includes an `insufficient_scope` challenge so clients that support tool-level OAuth can offer reauthorization.
+Clients that use `create-scheduling-poll` must explicitly request and obtain consent for `gathers:create`. Use the same reconnect or reauthorize flow to add it to an existing OAuth connection. For stdio or `env` mode, provide the resulting OAuth access token as `TOGELLO_API_TOKEN`.
+
+Each scheduling poll tool advertises its own required OAuth scope in its security metadata. In remote passthrough mode, a scope denial from the Togello API includes an `insufficient_scope` challenge so clients that support tool-level OAuth can offer reauthorization.
 
 For OpenAI Apps domain verification, set `TOGELLO_MCP_OPENAI_APPS_CHALLENGE_TOKEN` to the verification token. Remote mode then serves it from `/.well-known/openai-apps-challenge` as `text/plain`. If both `TOGELLO_MCP_OPENAI_APPS_CHALLENGE_TOKEN` and `OPENAI_APPS_CHALLENGE_TOKEN` are set, the Togello-scoped variable takes precedence.
 
@@ -124,6 +126,7 @@ Write tools return JSON. Failed tool responses also return JSON and are marked w
 - `update-calendar-date-memo`: Updates or clears a calendar date memo.
 - `start-activity-log`: Starts an activity log.
 - `complete-activity-log`: Completes an activity log.
+- `create-scheduling-poll` creates a scheduling poll using `POST /v2/integration/gathers` with an OAuth access token granted `gathers:create`. Supply a `title` of 1–100 characters after trimming and 1–100 `candidateStartDateTimes`. Each start time must be RFC 3339 with an explicit UTC offset or `Z` and zero seconds and fractional seconds (for example, `2099-01-15T10:30:00+09:00`). Different times on the same day are allowed. Two values representing the same instant count as duplicates, even with different offsets. The result contains `gatherUUID` and the API's participant URL in `url` for the user to share. If a timeout or another failure leaves the result unknown, check Togello for the poll before trying again.
 
 ## Development
 
@@ -142,7 +145,7 @@ mise run test
 
 These tasks install the Node.js version pinned in `mise.toml` and run `npm ci --include=dev` before building. TypeScript's `tsc` comes from the project's development dependencies; no global TypeScript installation is needed, including when `NODE_ENV=production` is set.
 
-The protocol tests exercise SDK v2 modern clients and SDK v1.32.2 legacy clients over stdio, Streamable HTTP, and legacy SSE against a local mock API. They verify the 12 existing tool contracts and the added deletion and active scheduling poll tools, read/write/delete results, request credential isolation, protocol header errors, body limits, metadata, and legacy session lifecycle. `test/fixtures/v1-tools.json` records `tools/list` from server 1.0.42 at commit `558c2c2fda81f7c8b20f443afa1bf5e554a72dad`; comparisons allow the SDK's JSON Schema dialect and wire-format changes.
+The protocol tests exercise SDK v2 modern clients and SDK v1.32.2 legacy clients over stdio, Streamable HTTP, and legacy SSE against a local mock API. They verify tool contracts, read/write/delete results, scheduling poll validation and creation errors, request credential isolation, protocol header errors, body limits, metadata, and legacy session lifecycle. `test/fixtures/v1-tools.json` records `tools/list` from server 1.0.42 at commit `558c2c2fda81f7c8b20f443afa1bf5e554a72dad`. Comparisons allow the SDK's JSON Schema dialect and wire-format changes.
 
 SDK-facing schemas use Zod 4. UUID fields retain the prior permissive UUID syntax, and date-time fields retain their previous Zod 3 validation through the compatibility export included in the Zod package.
 

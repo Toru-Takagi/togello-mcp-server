@@ -11,9 +11,12 @@ type PostServerProps<T> = FetchServerProps & {
   body: T
 }
 
+type PostJsonProps<T> = PostServerProps<T> &
+  Pick<RequestInit, 'redirect' | 'signal'>
+
 type HttpClient = {
   fetchURL: <T>(props: FetchServerProps) => Promise<T>
-  postJson: <T, U>(props: PostServerProps<U>) => Promise<T>
+  postJson: <T, U>(props: PostJsonProps<U>) => Promise<T>
   putJson: <T, U>(props: PostServerProps<U>) => Promise<T>
   delete: (props: FetchServerProps) => Promise<void>
 }
@@ -24,10 +27,12 @@ export class HttpStatusError extends Error {
   }
 }
 
+export class MissingApiTokenError extends Error {}
+
 function getApiTokenOrThrow(): string {
   const token = getUpstreamToken() ?? process.env.TOGELLO_API_TOKEN
   if (!token) {
-    throw new Error(
+    throw new MissingApiTokenError(
       'API token not available from upstream context or TOGELLO_API_TOKEN environment variable',
     )
   }
@@ -66,12 +71,19 @@ export const httpClient: HttpClient = {
     return (await response.json()) as T
   },
 
-  postJson: async <T, U>({ path, body }: PostServerProps<U>): Promise<T> => {
+  postJson: async <T, U>({
+    path,
+    body,
+    redirect,
+    signal,
+  }: PostJsonProps<U>): Promise<T> => {
     const token = getApiTokenOrThrow()
 
     const url = `${API_BASE_URL}${path}`
     const response = await fetch(url, {
       method: 'POST',
+      redirect,
+      signal,
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
@@ -79,7 +91,7 @@ export const httpClient: HttpClient = {
       body: JSON.stringify(body),
     })
     if (!response.ok) {
-      throw new Error(`response status: ${response.status}`)
+      throw new HttpStatusError(response.status)
     }
 
     // 空レスポンスの堅牢な処理

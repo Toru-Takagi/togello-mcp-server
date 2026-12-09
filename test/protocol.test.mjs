@@ -23,11 +23,26 @@ const deleteTool = JSON.parse(
 const activeGathersTool = JSON.parse(
   await readFile(new URL('./fixtures/active-gathers.json', import.meta.url), 'utf8'),
 )
+const createSchedulingPollTool = JSON.parse(
+  await readFile(new URL('./fixtures/create-scheduling-poll.json', import.meta.url), 'utf8'),
+)
 const expectedTools = [...baseline.tools]
 expectedTools.splice(3, 0, deleteTool)
-expectedTools.push(activeGathersTool)
+expectedTools.push(activeGathersTool, createSchedulingPollTool)
 const identity = { name: 'togello-protocol-test', version: '1.0.0' }
 const modernOptions = { versionNegotiation: { mode: { pin: '2026-07-28' } } }
+const schedulingPollPath = '/v2/integration/gathers'
+const schedulingPollInput = {
+  title: 'Example planning poll',
+  candidateStartDateTimes: [
+    '2099-01-15T10:30:00+09:00',
+    '2099-01-15T11:15:00.000+09:00',
+  ],
+}
+const schedulingPollResult = {
+  gatherUUID: '33333333-3333-4333-8333-333333333333',
+  url: 'https://poll.example.test/gather/example?source=mock%2Fapi',
+}
 
 function normalizeSchema(value, root = value) {
   if (Array.isArray(value))
@@ -109,7 +124,36 @@ test(
             { categoryUUID: null, label: req.headers.authorization },
           ]),
         )
-      } else if (req.method === 'GET' && req.url === '/v2/integration/gathers') {
+      } else if (req.method === 'POST' && req.url === schedulingPollPath) {
+        switch (req.headers.authorization) {
+          case 'Bearer test-create-scope-missing':
+            res.writeHead(403).end('Synthetic upstream detail')
+            return
+          case 'Bearer test-create-bad-request':
+            res.writeHead(400).end('Synthetic upstream detail')
+            return
+          case 'Bearer test-create-too-large':
+            res.writeHead(413).end('Synthetic upstream detail')
+            return
+          case 'Bearer test-create-timeout':
+            return
+          case 'Bearer test-create-dropped':
+            req.socket.destroy()
+            return
+          case 'Bearer test-create-redirect':
+            res.writeHead(307, { Location: schedulingPollPath }).end()
+            return
+          case 'Bearer test-create-server-error':
+            res.writeHead(500).end('Synthetic upstream detail')
+            return
+          case 'Bearer test-create-unconfirmed':
+            res.end(JSON.stringify({ gatherUUID: schedulingPollResult.gatherUUID }))
+            return
+          default:
+            res.end(JSON.stringify({ ...schedulingPollResult, extra: 'ignored' }))
+            return
+        }
+      } else if (req.method === 'GET' && req.url === schedulingPollPath) {
         if (req.headers.authorization === 'Bearer test-missing-gathers-scope') {
           res.writeHead(403).end('Synthetic upstream detail')
           return
@@ -205,6 +249,24 @@ test(
         body: null,
       })
     }
+    const callCreateSchedulingPoll = (client, args = schedulingPollInput) =>
+      client.callTool({ name: createSchedulingPollTool.name, arguments: args })
+
+    const assertCreateSchedulingPoll = async (client, token) => {
+      const before = requests.length
+      const result = await callCreateSchedulingPoll(client, {
+        ...schedulingPollInput,
+        title: '  Example planning poll \n',
+      })
+      assert.notEqual(result.isError, true)
+      assert.deepEqual(resultData(result), schedulingPollResult)
+      assert.deepEqual(requests.slice(before), [{
+        method: 'POST',
+        path: schedulingPollPath,
+        token: 'Bearer ' + token,
+        body: schedulingPollInput,
+      }])
+    }
     const captured = []
     const connectModern = async (token, extraHeaders = {}) => {
       const client = new Client(identity, modernOptions)
@@ -240,7 +302,7 @@ test(
     await legacy.connect(legacyTransport)
 
     await t.test(
-      'modern HTTP and SDK v1 HTTP preserve existing tool contracts and expose delete-task',
+      'modern HTTP and SDK v1 HTTP preserve existing tool contracts and create scheduling polls',
       async () => {
         assert.equal(typeof legacyTransport.sessionId, 'string')
         for (const client of [modern, legacy]) {
@@ -251,6 +313,7 @@ test(
           )
           await assertDeletion(client, client === modern ? 'token-A' : 'legacy-token')
           await assertActiveGathers(client, client === modern ? 'token-A' : 'legacy-token')
+          await assertCreateSchedulingPoll(client, client === modern ? 'token-A' : 'legacy-token')
           const read = await client.callTool({
             name: 'get-todo-category-list',
             arguments: {},
@@ -280,7 +343,7 @@ test(
         const { result } = await response.json()
         assert.deepEqual(
           result.tools.filter((tool) => tool._meta?.securitySchemes).map(toolContract),
-          [toolContract(activeGathersTool)],
+          [activeGathersTool, createSchedulingPollTool].map(toolContract),
         )
       },
     )
@@ -377,6 +440,95 @@ test(
       const otherTool = await modernClient.callTool({ name: 'get-todo-category-list', arguments: {} })
       assert.notEqual(otherTool.isError, true)
       assert.equal(otherTool._meta?.['mcp/www_authenticate'], undefined)
+    })
+
+    await t.test('scheduling poll input is validated before writing', async () => {
+      const candidate = schedulingPollInput.candidateStartDateTimes[0]
+      const invalidTimes = [
+        '2099-01-15T10:30:00',
+        '2099-01-15T10:30+09:00',
+        '2099-01-15T10:30:01+09:00',
+        '2099-01-15T10:30:00.00001Z',
+        '2099-02-29T10:30:00Z',
+        '2099-01-15T24:00:00Z',
+        '2099-01-15T10:30:00+24:00',
+      ]
+      const validCandidates = Array.from({ length: 100 }, (_, minute) =>
+        new Date(Date.UTC(2099, 0, 15, 0, minute)).toISOString(),
+      )
+      const before = requests.length
+      for (const args of [
+        {},
+        { ...schedulingPollInput, title: ' \n ' },
+        { ...schedulingPollInput, title: '会'.repeat(101) },
+        { ...schedulingPollInput, additional: true },
+        { ...schedulingPollInput, candidateStartDateTimes: [] },
+        { ...schedulingPollInput, candidateStartDateTimes: [...validCandidates, candidate] },
+        { ...schedulingPollInput, candidateStartDateTimes: [candidate, candidate] },
+        { ...schedulingPollInput, candidateStartDateTimes: [candidate, '2099-01-15T01:30:00Z'] },
+        ...invalidTimes.map((value) => ({
+          ...schedulingPollInput, candidateStartDateTimes: [value],
+        })),
+      ]) {
+        const result = await callCreateSchedulingPoll(modern, args)
+        assert.equal(result.isError, true, JSON.stringify(args))
+      }
+      assert.equal(requests.length, before)
+
+      const title = '📅'.repeat(100)
+      const maxInput = { title, candidateStartDateTimes: validCandidates }
+      const maxResult = await callCreateSchedulingPoll(modern, maxInput)
+      assert.notEqual(maxResult.isError, true)
+      assert.deepEqual(requests.at(-1).body, maxInput)
+
+      const minInput = { title: '会', candidateStartDateTimes: [candidate] }
+      const minResult = await callCreateSchedulingPoll(modern, minInput)
+      assert.notEqual(minResult.isError, true)
+      assert.deepEqual(requests.at(-1).body, minInput)
+    })
+
+    await t.test('scheduling poll rejection reports the relevant error and create scope', async () => {
+      for (const [token, message] of [
+        ['test-create-bad-request', /rejected.*input/i],
+        ['invalid-token', /valid Togello OAuth access token with gathers:create/i],
+        ['test-create-scope-missing', /reauthorize.*grant gathers:create/i],
+        ['test-create-too-large', /request was too large/i],
+      ]) {
+        const client = await connectModern(token)
+        const before = requests.length
+        const result = await callCreateSchedulingPoll(client)
+        assert.equal(result.isError, true)
+        assert.match(resultData(result).error.message, message)
+        assert.equal(JSON.stringify(result).includes('Synthetic upstream detail'), false)
+        const expectedChallenge = token === 'test-create-scope-missing'
+          ? ['Bearer resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource/mcp", error="insufficient_scope", error_description="Reauthorize Togello OAuth with gathers:create", scope="gathers:create"']
+          : undefined
+        assert.deepEqual(result._meta?.['mcp/www_authenticate'], expectedChallenge)
+        assert.deepEqual(requests.slice(before), [{
+          method: 'POST', path: schedulingPollPath, token: 'Bearer ' + token, body: schedulingPollInput,
+        }])
+      }
+    })
+
+    await t.test('unconfirmed scheduling poll creation never retries the POST', async () => {
+      for (const token of [
+        'test-create-dropped',
+        'test-create-redirect',
+        'test-create-server-error',
+        'test-create-unconfirmed',
+        'test-create-timeout',
+      ]) {
+        const client = await connectModern(token)
+        const before = requests.length
+        const result = await callCreateSchedulingPoll(client)
+        assert.equal(result.isError, true)
+        assert.deepEqual(resultData(result), { error: {
+          message: 'Could not confirm whether Togello created the scheduling poll. Check Togello for the poll before trying again.',
+        } })
+        assert.deepEqual(requests.slice(before), [{
+          method: 'POST', path: schedulingPollPath, token: 'Bearer ' + token, body: schedulingPollInput,
+        }])
+      }
     })
 
     await t.test(
@@ -516,6 +668,7 @@ test(
           assert.equal(resultData(write).created, true)
           await assertDeletion(client, 'stdio-token')
           await assertActiveGathers(client, 'stdio-token')
+          await assertCreateSchedulingPoll(client, 'stdio-token')
           await client.close()
         }
       },
@@ -555,6 +708,7 @@ test(
         assert.equal(resultData(write).created, true)
         await assertDeletion(client, 'sse-token')
         await assertActiveGathers(client, 'sse-token')
+        await assertCreateSchedulingPoll(client, 'sse-token')
         await client.close()
       },
     )
@@ -629,7 +783,7 @@ test(
           assert.ok(allowed.includes(header))
         const expectedScopes = [
           'offline_access', 'tasks:read', 'tasks:write', 'activity:read',
-          'activity:write', 'calendar:read', 'gathers:read',
+          'activity:write', 'calendar:read', 'gathers:read', 'gathers:create',
         ]
         for (const suffix of ['', '/mcp']) {
           const metadata = await (
