@@ -4,6 +4,8 @@ import { NodeStreamableHTTPServerTransport, toNodeHandler, toWebRequest, } from 
 import { createMcpHandler, isInitializeRequest, isLegacyRequest, } from '@modelcontextprotocol/server';
 import { SSEServerTransport } from '@modelcontextprotocol/server-legacy/sse';
 import { parseBearerToken } from './bearerToken.js';
+import { gathersCreateScope } from './handlers/tool/createSchedulingPollHandler.js';
+import { gathersReadScope } from './handlers/tool/getActiveGathersHandler.js';
 import { createMcpServer } from './mcpServer.js';
 const authorizationServerMetadataPath = '/.well-known/oauth-authorization-server';
 const authorizationServerMetadataCorsHeaders = {
@@ -22,7 +24,8 @@ const supportedScopes = [
     'activity:read',
     'activity:write',
     'calendar:read',
-    'gathers:read',
+    gathersReadScope,
+    gathersCreateScope,
 ];
 export async function startRemoteServer(options) {
     const museChallengeToken = options.museChallengeToken;

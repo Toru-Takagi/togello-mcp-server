@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { z as legacyZod } from 'zod/v3';
 import { completeActivityLogHandler } from './handlers/tool/completeActivityLogHandler.js';
+import { createSchedulingPollHandler, createSchedulingPollInputSchema, gathersCreateScope, } from './handlers/tool/createSchedulingPollHandler.js';
 import { createTaskHandler } from './handlers/tool/createTaskHandler.js';
 import { deleteTaskHandler } from './handlers/tool/deleteTaskHandler.js';
 import { gathersReadScope, getActiveGathersHandler, } from './handlers/tool/getActiveGathersHandler.js';
@@ -249,5 +250,13 @@ export function createMcpServer(options = {}) {
             securitySchemes: [{ type: 'oauth2', scopes: [gathersReadScope] }],
         },
     }, withUpstreamToken(() => getActiveGathersHandler(options.oauthResourceMetadataUrl), options.resolveUpstreamToken, options.requireUpstreamToken));
+    server.registerTool('create-scheduling-poll', {
+        description: 'Creates a new Togello scheduling poll and returns its gatherUUID and participant URL. Present the returned URL to the user. Requires the gathers:create OAuth scope. If creation cannot be confirmed, check Togello before retrying.',
+        inputSchema: createSchedulingPollInputSchema,
+        annotations: { ...privateWriteToolAnnotations, idempotentHint: false },
+        _meta: {
+            securitySchemes: [{ type: 'oauth2', scopes: [gathersCreateScope] }],
+        },
+    }, withUpstreamToken((args) => createSchedulingPollHandler(args, options.oauthResourceMetadataUrl), options.resolveUpstreamToken, options.requireUpstreamToken));
     return server;
 }

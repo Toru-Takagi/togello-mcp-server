@@ -7,10 +7,12 @@ export class HttpStatusError extends Error {
         this.status = status;
     }
 }
+export class MissingApiTokenError extends Error {
+}
 function getApiTokenOrThrow() {
     const token = getUpstreamToken() ?? process.env.TOGELLO_API_TOKEN;
     if (!token) {
-        throw new Error('API token not available from upstream context or TOGELLO_API_TOKEN environment variable');
+        throw new MissingApiTokenError('API token not available from upstream context or TOGELLO_API_TOKEN environment variable');
     }
     return token;
 }
@@ -43,11 +45,13 @@ export const httpClient = {
         }
         return (await response.json());
     },
-    postJson: async ({ path, body }) => {
+    postJson: async ({ path, body, redirect, signal, }) => {
         const token = getApiTokenOrThrow();
         const url = `${API_BASE_URL}${path}`;
         const response = await fetch(url, {
             method: 'POST',
+            redirect,
+            signal,
             headers: {
                 Authorization: `Bearer ${token}`,
                 'Content-Type': 'application/json',
@@ -55,7 +59,7 @@ export const httpClient = {
             body: JSON.stringify(body),
         });
         if (!response.ok) {
-            throw new Error(`response status: ${response.status}`);
+            throw new HttpStatusError(response.status);
         }
         // 空レスポンスの堅牢な処理
         const text = await response.text();
