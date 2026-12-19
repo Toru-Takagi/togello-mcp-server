@@ -1,5 +1,13 @@
 # Togello MCP Server
 
+> **You:** Create a scheduling poll for next week, Friday and Saturday at 7 PM Japan time.
+>
+> **Assistant:** Created a Togello poll. Share this link so people can vote on either time: `https://poll.example.test/gather/example?source=mock%2Fapi`
+
+![Simulated chat showing a Togello poll request for Friday and Saturday at 7 PM Japan time, followed by a sample link for participants to vote.](docs/scheduling-poll-demo.gif)
+
+The demo uses a local mock API and a non-working example URL. To try it in your MCP client, connect Togello and grant `gathers:create`.
+
 Togello MCP Server exposes Togello tasks, categories, calendar memos, Google Calendar events, activity items, activity logs, and scheduling polls through the Model Context Protocol.
 
 https://togello.com/sign
@@ -8,14 +16,6 @@ https://togello.com/sign
 
 - Node.js 24.22.1 or later
 - A Togello API token
-
-## Protocol compatibility
-
-The server uses MCP TypeScript SDK v2. Stdio and `/mcp` support the MCP `2026-07-28` protocol and legacy clients using the `initialize` handshake. The `/mcp` endpoint retains sessions for legacy clients; modern requests are stateless. `/sse` and `/message` remain available for legacy clients.
-
-Modern remote requests must each include an `Authorization: Bearer ...` header. Their credentials are isolated per request, including when a legacy session ID is supplied. Legacy connections retain the token provided when their session was created. The existing OAuth metadata URLs and authentication modes are unchanged.
-
-MCP Events are not implemented.
 
 ## Local MCP With npm
 
@@ -52,6 +52,16 @@ Connect remote MCP clients to:
 ```text
 https://your-domain.example/mcp
 ```
+
+## Protocol compatibility
+
+The server uses MCP TypeScript SDK v2. Stdio and `/mcp` support the MCP `2026-07-28` protocol and legacy clients using the `initialize` handshake. The `/mcp` endpoint retains sessions for legacy clients; modern requests are stateless. `/sse` and `/message` remain available for legacy clients.
+
+Modern remote requests must each include an `Authorization: Bearer ...` header. Their credentials are isolated per request, including when a legacy session ID is supplied. Legacy connections retain the token provided when their session was created. The existing OAuth metadata URLs and authentication modes are unchanged.
+
+MCP Events are not implemented.
+
+## Remote authentication and verification
 
 `passthrough` auth uses the connecting user's Togello API token from the `Authorization: Bearer ...` header. Modern requests require this header on every request; legacy sessions retain the connection's token. Use this mode for published remote MCP servers.
 
